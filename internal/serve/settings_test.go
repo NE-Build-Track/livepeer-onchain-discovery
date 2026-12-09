@@ -29,3 +29,19 @@ func TestSettingsRequireAnRPCURL(t *testing.T) {
 		t.Fatalf("LoadSettings error = %v, want a missing RPC URL", err)
 	}
 }
+
+func TestAnAddendumIsReadAndCheckedWithoutRepeatingIt(t *testing.T) {
+	env := map[string]string{
+		"LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL":  "https://rpc.example",
+		"LIVEPEER_ONCHAIN_DISCOVERY_ADDENDUM": "https://agg.example, https://other.example/v1?scope=all",
+	}
+	settings, err := LoadSettings(nil, func(key string) string { return env[key] })
+	if err != nil || strings.Join(settings.Config.Addendum, " ") != "https://agg.example https://other.example/v1?scope=all" {
+		t.Fatalf("addendum = %q, %v", settings.Config.Addendum, err)
+	}
+	cfg := settings.Config
+	cfg.Addendum = []string{"https://user:secret@agg.example"}
+	if _, err := New(cfg); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("New error = %v, want a refusal that does not repeat the URL", err)
+	}
+}

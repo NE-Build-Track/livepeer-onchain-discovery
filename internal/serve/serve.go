@@ -26,8 +26,11 @@ type Directory interface {
 
 // Config selects who is probed and how often.
 type Config struct {
-	Directory          Directory
-	Grants             []string
+	Directory Directory
+	Grants    []string
+	// Addendum lists discovery services polled beside the chain. Each is a base URL, as in node's
+	// Nodes, or a URL with a query, polled as written.
+	Addendum           []string
 	RefreshInterval    time.Duration
 	DirectoryInterval  time.Duration
 	MaxFailedRefreshes int
@@ -48,6 +51,7 @@ type Service struct {
 	firstRetry     time.Duration
 	logger         *slog.Logger
 	collector      *shared.Collector[runner]
+	addendum       []*url.URL
 	mux            *http.ServeMux
 
 	mu            sync.Mutex
@@ -80,6 +84,18 @@ func New(cfg Config) (*Service, error) {
 	if firstRetry <= 0 {
 		firstRetry = defaultFirstLoadRetry
 	}
+	addendum := make([]*url.URL, 0, len(cfg.Addendum))
+	for _, raw := range cfg.Addendum {
+		parsed, err := url.Parse(raw)
+		if err == nil {
+			parsed, err = shared.StaticEndpoint(parsed)
+		}
+		if err != nil {
+			// The URL may carry a token in its query, so the error does not repeat it.
+			return nil, errors.New("an addendum source must be an absolute HTTP(S) URL without credentials or a fragment")
+		}
+		addendum = append(addendum, parsed)
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -87,7 +103,7 @@ func New(cfg Config) (*Service, error) {
 	s := &Service{
 		directory: cfg.Directory,
 		refresh:   cfg.RefreshInterval, directoryEvery: cfg.DirectoryInterval, firstRetry: firstRetry,
-		logger: logger,
+		logger: logger, addendum: addendum,
 		collector: &shared.Collector[runner]{
 			Client: client, MaxFailures: failures, Logger: logger,
 		},
@@ -109,7 +125,7 @@ func (s *Service) Reload(ctx context.Context) error {
 	}
 	s.noteLoaded()
 	s.setSources(registered)
-	if len(registered) == 0 {
+	if len(registered)+len(s.addendum) == 0 {
 		s.collector.AcceptEmpty()
 	}
 	return nil
@@ -211,7 +227,7 @@ func (s *Service) setSources(bases []*url.URL) {
 	s.current = stored
 	s.orchestrators = len(stored)
 	s.mu.Unlock()
-	s.collector.SetSources(endpoints)
+	s.collector.SetSources(append(endpoints, s.addendum...))
 }
 
 func (s *Service) sources() []string {
@@ -310,13 +326,33 @@ func (s *Service) discovery(w http.ResponseWriter, r *http.Request) {
 }
 
 // discoveryResponse is livepeer/node's (discovery/server.go): each entry under the address its source
-// wrote, so an aggregated service URI publishes the orchestrators it fronts (issue #3).
+// wrote, so an aggregated service URI publishes the orchestrators it fronts (issue #3). An addendum
+// entry is dropped when a chain source published runners under the same address: the chain wins.
 func (s *Service) discoveryResponse() []map[string]any {
+	addendum := map[string]bool{}
+	for _, endpoint := range s.addendum {
+		addendum[endpoint.String()] = true
+	}
 	nodes := []node{}
-	entries := []shared.Entry[runner]{}
+	entries, extra := []shared.Entry[runner]{}, []shared.Entry[runner]{}
+	published := map[string]bool{}
 	for _, snapshot := range s.collector.Snapshots() {
-		nodes = append(nodes, node{URL: strings.TrimSuffix(snapshot.URL, "/discovery"), QueriedAt: snapshot.QueriedAt})
+		nodes = append(nodes, node{URL: sourceBase(snapshot.URL), QueriedAt: snapshot.QueriedAt})
+		if addendum[snapshot.URL] {
+			extra = append(extra, snapshot.Entries...)
+			continue
+		}
 		entries = append(entries, snapshot.Entries...)
+		for _, entry := range snapshot.Entries {
+			if len(entry.Runners) > 0 {
+				published[addressKey(entry.Address)] = true
+			}
+		}
+	}
+	for _, entry := range extra {
+		if !published[addressKey(entry.Address)] {
+			entries = append(entries, entry)
+		}
 	}
 	result := []map[string]any{}
 	if len(nodes) > 0 {
@@ -326,9 +362,41 @@ func (s *Service) discoveryResponse() []map[string]any {
 		if len(entry.Runners) == 0 {
 			continue
 		}
-		result = append(result, map[string]any{"address": entry.Address, "runners": entry.Runners})
+		out := map[string]any{"address": entry.Address, "runners": entry.Runners}
+		if entry.Orchestrator != "" {
+			out["orchestrator"] = entry.Orchestrator
+		}
+		result = append(result, out)
 	}
 	return result
+}
+
+// sourceBase is the URL node's discovery lists for a source: no query, and no last /discovery segment.
+func sourceBase(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	u.RawQuery = ""
+	path := u.EscapedPath()
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		if last, _ := url.PathUnescape(path[i+1:]); last == "discovery" {
+			u.RawPath = path[:i]
+			u.Path, _ = url.PathUnescape(u.RawPath)
+		}
+	}
+	return u.String()
+}
+
+// addressKey compares orchestrator addresses across sources: scheme and host ignore case, and a
+// trailing slash is not a different address.
+func addressKey(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return address
+	}
+	u.Scheme, u.Host = strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	return strings.TrimRight(u.String(), "/")
 }
 
 type node struct {
@@ -359,6 +427,7 @@ type runner struct {
 	URL        string `json:"url"`
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
+	OpenAPIURL string `json:"openapi_url"`
 	data       json.RawMessage
 }
 
@@ -378,3 +447,6 @@ func (r runner) MarshalJSON() ([]byte, error) { return r.data, nil }
 func (r runner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
+
+// DiscoveryOpenAPIURL lets node's decoder drop a runner whose openapi_url is not a valid destination.
+func (r runner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }

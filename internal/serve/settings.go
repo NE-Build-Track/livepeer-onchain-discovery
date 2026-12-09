@@ -23,7 +23,7 @@ type Settings struct {
 }
 
 // LoadSettings reads flags and, for any flag left unset, the environment.
-// The process reads the chain only. A static orchestrator list is not a setting.
+// The chain is the source list. --addendum adds discovery services beside it, not orchestrators.
 func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
@@ -40,6 +40,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	maxFailedFlag := fs.String("max-failed-refreshes", "6", "Consecutive failed probes before a source is evicted")
 	listenFlag := fs.String("listen", "127.0.0.1:8939", "HTTP listen address")
 	grantsFlag := fs.String("grants", "", "Comma-separated IP, IP:port, or CIDR grants for private sources")
+	addendumFlag := fs.String("addendum", "", "Comma-separated discovery services polled beside the chain")
 	if err := fs.Parse(args); err != nil {
 		return Settings{}, errorsWithoutValues(err)
 	}
@@ -53,6 +54,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	maxFailed := chosen(set, "max-failed-refreshes", *maxFailedFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_MAX_FAILED_REFRESHES"))
 	listen := chosen(set, "listen", *listenFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_LISTEN"))
 	grants := chosen(set, "grants", *grantsFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_GRANTS"))
+	addendum := chosen(set, "addendum", *addendumFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_ADDENDUM"))
 	directoryEvery, err := time.ParseDuration(directoryInterval)
 	if err != nil || directoryEvery <= 0 {
 		return Settings{}, fmt.Errorf("directory interval must be a positive duration")
@@ -78,6 +80,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	return Settings{
 		Config: Config{
 			Grants:          splitList(grants),
+			Addendum:        splitList(addendum),
 			RefreshInterval: refreshEvery, DirectoryInterval: directoryEvery, MaxFailedRefreshes: failed,
 		},
 		Listen: strings.TrimSpace(listen), RPCURL: strings.TrimSpace(rpc),
