@@ -1,6 +1,8 @@
 package serve
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,5 +45,20 @@ func TestAnAddendumIsReadAndCheckedWithoutRepeatingIt(t *testing.T) {
 	cfg.Addendum = []string{"https://user:secret@agg.example"}
 	if _, err := New(cfg); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("New error = %v, want a refusal that does not repeat the URL", err)
+	}
+}
+
+func TestTheRPCURLCanComeFromAFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rpc-url")
+	if err := os.WriteFile(file, []byte("https://rpc.example/v2/secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadSettings([]string{"--rpc-url-file", file}, nil)
+	if err != nil || settings.RPCURL != "https://rpc.example/v2/secret" {
+		t.Fatalf("RPC URL = %q, %v", settings.RPCURL, err)
+	}
+	_, err = LoadSettings([]string{"--rpc-url-file", file + ".missing"}, nil)
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("missing file error = %v", err)
 	}
 }
