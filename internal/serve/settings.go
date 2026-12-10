@@ -23,7 +23,7 @@ type Settings struct {
 }
 
 // LoadSettings reads flags and, for any flag left unset, the environment.
-// The process reads the chain only. A static orchestrator list is not a setting.
+// The chain is the source list. --addendum adds discovery services beside it, not orchestrators.
 func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
@@ -33,6 +33,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	// Defaults shown in help are the public ones. Environment values are applied
 	// only when the flag was not passed, so help cannot print an RPC URL.
 	rpcFlag := fs.String("rpc-url", "", "Arbitrum JSON-RPC URL")
+	rpcFileFlag := fs.String("rpc-url-file", "", "File holding the Arbitrum JSON-RPC URL, read when --rpc-url is unset")
 	controllerFlag := fs.String("controller", directory.ArbitrumController, "Controller contract address")
 	registryFlag := fs.String("service-registry", "", "Service registry address, or controller")
 	directoryFlag := fs.String("directory-interval", "1h", "How often to reload the chain directory")
@@ -40,12 +41,14 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	maxFailedFlag := fs.String("max-failed-refreshes", "6", "Consecutive failed probes before a source is evicted")
 	listenFlag := fs.String("listen", "127.0.0.1:8939", "HTTP listen address")
 	grantsFlag := fs.String("grants", "", "Comma-separated IP, IP:port, or CIDR grants for private sources")
+	addendumFlag := fs.String("addendum", "", "Comma-separated discovery services polled beside the chain")
 	if err := fs.Parse(args); err != nil {
 		return Settings{}, errorsWithoutValues(err)
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	rpc := chosen(set, "rpc-url", *rpcFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL"))
+	rpcFile := chosen(set, "rpc-url-file", *rpcFileFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL_FILE"))
 	controllerValue := chosen(set, "controller", *controllerFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_CONTROLLER"))
 	registry := chosen(set, "service-registry", *registryFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_SERVICE_REGISTRY"))
 	directoryInterval := chosen(set, "directory-interval", *directoryFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL"))
@@ -53,6 +56,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	maxFailed := chosen(set, "max-failed-refreshes", *maxFailedFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_MAX_FAILED_REFRESHES"))
 	listen := chosen(set, "listen", *listenFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_LISTEN"))
 	grants := chosen(set, "grants", *grantsFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_GRANTS"))
+	addendum := chosen(set, "addendum", *addendumFlag, getenv("LIVEPEER_ONCHAIN_DISCOVERY_ADDENDUM"))
 	directoryEvery, err := time.ParseDuration(directoryInterval)
 	if err != nil || directoryEvery <= 0 {
 		return Settings{}, fmt.Errorf("directory interval must be a positive duration")
@@ -68,6 +72,14 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	if _, _, err := net.SplitHostPort(strings.TrimSpace(listen)); err != nil {
 		return Settings{}, fmt.Errorf("listen address must be host:port")
 	}
+	if strings.TrimSpace(rpc) == "" && strings.TrimSpace(rpcFile) != "" {
+		// A file keeps a provider key out of the environment and the process list, as node's RPCURLFile does.
+		data, err := os.ReadFile(strings.TrimSpace(rpcFile))
+		if err != nil {
+			return Settings{}, fmt.Errorf("RPC URL file cannot be read")
+		}
+		rpc = string(data)
+	}
 	if strings.TrimSpace(rpc) == "" {
 		return Settings{}, fmt.Errorf("RPC URL is required")
 	}
@@ -78,6 +90,7 @@ func LoadSettings(args []string, getenv func(string) string) (Settings, error) {
 	return Settings{
 		Config: Config{
 			Grants:          splitList(grants),
+			Addendum:        splitList(addendum),
 			RefreshInterval: refreshEvery, DirectoryInterval: directoryEvery, MaxFailedRefreshes: failed,
 		},
 		Listen: strings.TrimSpace(listen), RPCURL: strings.TrimSpace(rpc),

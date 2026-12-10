@@ -214,3 +214,75 @@ func TestAnAggregateURIIsPublishedAsItsSourceWroteIt(t *testing.T) {
 		t.Fatalf("published addresses = %v, want both orchestrators the aggregate names\n%s", got, body)
 	}
 }
+
+// An addendum is a discovery service polled beside the chain. Its entries fill in addresses no chain
+// source published, and are dropped where one did, even when they are newer.
+func TestAnAddendumFillsInWhereTheChainPublishesNothing(t *testing.T) {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	later := time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+	entry := func(address, path, observed string) string {
+		return `{"address":"` + address + `","runners":[{"url":"` + address + path + `","app":"example","observed_at":"` + observed + `"}]}`
+	}
+	chain := orchestrator(t, nil, func(base string) string { return `[` + entry(base, "/apps/chain", stamp) + `]` })
+	silent := httptest.NewServer(http.NotFoundHandler()) // registered on chain, but its /discovery is 404
+	t.Cleanup(silent.Close)
+	const recipient = "0x1111111111111111111111111111111111111111"
+	// A URL with a query is polled as written.
+	withQuery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/inventory" || r.URL.RawQuery != "scope=all" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `[`+entry(chain.URL, "/apps/copy", later)+`,`+entry(silent.URL, "/apps/a", stamp)+`,`+
+			`{"address":"https://only.example","orchestrator":"`+recipient+`","runners":[{"url":"https://only.example/apps/a",`+
+			`"app":"example","observed_at":"`+stamp+`","openapi_url":"https://only.example/openapi.json"}]}]`)
+	}))
+	t.Cleanup(withQuery.Close)
+	// A base URL is polled at /discovery, as node's Nodes are.
+	base := orchestrator(t, nil, func(string) string { return `[` + entry("https://base.example", "/apps/a", stamp) + `]` })
+	_, front := probed(t, Config{
+		Directory: fixedDirectory{urls: []string{chain.URL, silent.URL}},
+		Addendum:  []string{withQuery.URL + "/inventory?scope=all", base.URL},
+		Grants:    []string{"127.0.0.1"},
+	})
+	code, body := fetch(t, front, "/discovery")
+	if code != http.StatusOK {
+		t.Fatalf("discovery = %d %s", code, body)
+	}
+	if err := validateDiscoveryJSON(t, discoverySchema(t), body); err != nil {
+		t.Fatalf("served inventory fails node's schema: %v\n%s", err, body)
+	}
+	var entries []struct {
+		Nodes        []struct{ URL string } `json:"nodes"`
+		Address      string                 `json:"address"`
+		Orchestrator string                 `json:"orchestrator"`
+		Runners      []struct{ URL string } `json:"runners"`
+	}
+	if err := json.Unmarshal(body, &entries); err != nil || len(entries) == 0 {
+		t.Fatalf("decode: %v\n%s", err, body)
+	}
+	var nodes []string
+	for _, n := range entries[0].Nodes {
+		nodes = append(nodes, n.URL)
+	}
+	if want := fmt.Sprint([]string{chain.URL, withQuery.URL + "/inventory", base.URL}); fmt.Sprint(nodes) != want {
+		t.Fatalf("nodes = %v, want %s", nodes, want)
+	}
+	got := map[string]string{}
+	for _, e := range entries[1:] {
+		var urls []string
+		for _, r := range e.Runners {
+			urls = append(urls, r.URL)
+		}
+		got[e.Address] = fmt.Sprint(urls) + e.Orchestrator
+	}
+	want := map[string]string{
+		chain.URL:              "[" + chain.URL + "/apps/chain]",
+		silent.URL:             "[" + silent.URL + "/apps/a]",
+		"https://only.example": "[https://only.example/apps/a]" + recipient,
+		"https://base.example": "[https://base.example/apps/a]",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) || len(entries) != 5 {
+		t.Fatalf("published = %v\nwant %v\n%s", got, want, body)
+	}
+}
