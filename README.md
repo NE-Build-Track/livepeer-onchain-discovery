@@ -49,7 +49,8 @@ export LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL='https://arb-mainnet.example/rpc'
 ```
 
 The RPC URL usually carries a provider key. It is not written to the log, to
-`/readyz`, or to `--help`. `--rpc-url-file` keeps it out of the environment.
+`/readyz`, or to `--help`. Pass it in the environment rather than as
+`--rpc-url`, so it stays out of the process list.
 
 The `Dockerfile` builds a static binary on `scratch` with node's own Go image,
 and runs as uid 65532. The image has the CA bundle and nothing else, so no shell
@@ -57,8 +58,8 @@ or `curl` for a health check; check `/readyz` from outside.
 
 ```sh
 docker build -t livepeer-onchain-discovery .
-docker run --rm -p 127.0.0.1:8939:8939 -v "$PWD/rpc-url:/run/secrets/rpc-url:ro" \
-  livepeer-onchain-discovery --listen 0.0.0.0:8939 --rpc-url-file /run/secrets/rpc-url
+docker run --rm -p 127.0.0.1:8939:8939 -e LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL \
+  livepeer-onchain-discovery --listen 0.0.0.0:8939
 ```
 
 CI runs `go mod tidy -diff`, `go vet ./...` and `go test -race ./...` on every
@@ -161,8 +162,7 @@ Flags override the environment when the flag is present. Names use the prefix
 
 | Flag | Environment suffix | Default |
 | --- | --- | --- |
-| `--rpc-url` | `RPC_URL` | unset. Required for the chain directory, unless `--rpc-url-file` names it |
-| `--rpc-url-file` | `RPC_URL_FILE` | unset. A file holding the RPC URL, read when `--rpc-url` is unset, as node's `RPCURLFile` is |
+| `--rpc-url` | `RPC_URL` | unset. Required for the chain directory |
 | `--controller` | `CONTROLLER` | `0xD8E8328501E9645d16Cf49539efC04f734606ee4` |
 | `--service-registry` | `SERVICE_REGISTRY` | the AI Service Registry. `controller` reads the protocol registry |
 | `--directory-interval` | `DIRECTORY_INTERVAL` | `1h` |
