@@ -1,6 +1,8 @@
 package serve
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,5 +29,20 @@ func TestSettingsRequireAnRPCURL(t *testing.T) {
 	_, err := LoadSettings(nil, func(string) string { return "" })
 	if err == nil || !strings.Contains(err.Error(), "RPC URL is required") {
 		t.Fatalf("LoadSettings error = %v, want a missing RPC URL", err)
+	}
+}
+
+func TestTheRPCURLCanComeFromAFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "rpc-url")
+	if err := os.WriteFile(file, []byte("https://rpc.example/v2/secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadSettings([]string{"--rpc-url-file", file}, nil)
+	if err != nil || settings.RPCURL != "https://rpc.example/v2/secret" {
+		t.Fatalf("RPC URL = %q, %v", settings.RPCURL, err)
+	}
+	_, err = LoadSettings([]string{"--rpc-url-file", file + ".missing"}, nil)
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("missing file error = %v", err)
 	}
 }
