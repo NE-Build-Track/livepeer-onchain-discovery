@@ -326,7 +326,11 @@ func (s *Service) discoveryResponse() []map[string]any {
 		if len(entry.Runners) == 0 {
 			continue
 		}
-		result = append(result, map[string]any{"address": entry.Address, "runners": entry.Runners})
+		out := map[string]any{"address": entry.Address, "runners": entry.Runners}
+		if entry.Orchestrator != "" {
+			out["orchestrator"] = entry.Orchestrator
+		}
+		result = append(result, out)
 	}
 	return result
 }
@@ -359,6 +363,7 @@ type runner struct {
 	URL        string `json:"url"`
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
+	OpenAPIURL string `json:"openapi_url"`
 	data       json.RawMessage
 }
 
@@ -378,3 +383,6 @@ func (r runner) MarshalJSON() ([]byte, error) { return r.data, nil }
 func (r runner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
+
+// DiscoveryOpenAPIURL lets node's decoder drop a runner whose openapi_url is not a valid destination.
+func (r runner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }

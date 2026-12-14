@@ -4,7 +4,7 @@ Turns the Livepeer chain into a discovery source. It reads the bonded pool on
 Arbitrum, keeps the active orchestrators with a service URI in the AI Service
 Registry, and hands them to livepeer/node's discovery collector as sources. It
 serves the collector's inventory at `GET /discovery` in livepeer/node's contract
-([schema](https://github.com/livepeer/node/blob/f45d83fd68f73d195dffe8b45f6cac296d023c49/docs/discovery.schema.json)).
+([schema](https://github.com/livepeer/node/blob/7fafb26d98e8d767645896ca5b585e8b33e89ee7/docs/discovery.schema.json)).
 That is all it does. It has no static list, and it applies no rules of its own
 to what a source answers: probing, validation, caching, merging and eviction
 are node's.
@@ -28,10 +28,17 @@ That arrangement needs two settings:
   consumer reads it, and livepeer-builder-core marks a rate stale after 600s.
   Use `--refresh-interval 30s` here and `RefreshInterval = "30s"` in node.
 
+When both run as containers, this one can share node discovery's network
+namespace (compose `network_mode: service:<discovery>`) and listen on loopback
+only. Node then lists it as `http://127.0.0.1:8941` in `Nodes` and grants just
+that, `Grants = ["127.0.0.1:8941"]`, and nothing but node's discovery can reach
+it. Other discovery services, such as an aggregate of orchestrators whose own
+`/discovery` does not answer, go in the same `Nodes` list.
+
 ## Run
 
 The module requires the Go toolchain livepeer/node declares at the pin below
-(Go 1.27.3). `GOTOOLCHAIN=auto` downloads it.
+(Go 1.27.5). `GOTOOLCHAIN=auto` downloads it.
 
 ```sh
 go test ./...
@@ -42,7 +49,18 @@ export LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL='https://arb-mainnet.example/rpc'
 ```
 
 The RPC URL usually carries a provider key. It is not written to the log, to
-`/readyz`, or to `--help`.
+`/readyz`, or to `--help`. Pass it in the environment rather than as
+`--rpc-url`, so it stays out of the process list.
+
+The `Dockerfile` builds a static binary on `scratch` with node's own Go image,
+and runs as uid 65532. The image has the CA bundle and nothing else, so no shell
+or `curl` for a health check; check `/readyz` from outside.
+
+```sh
+docker build -t livepeer-onchain-discovery .
+docker run --rm -p 127.0.0.1:8939:8939 -e LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL \
+  livepeer-onchain-discovery --listen 0.0.0.0:8939
+```
 
 CI runs `go mod tidy -diff`, `go vet ./...` and `go test -race ./...` on every
 pull request and every push to `main`. The schema tests serve real inventories
@@ -55,11 +73,13 @@ which is the port the current stacks health-check.
 
 ## livepeer/node pin
 
-`go.mod` pins livepeer/node at `f45d83fd68f73d195dffe8b45f6cac296d023c49`
-(`v1.0.7-0.20261105031836-f45d83fd68f7`), the commit that publishes
-`docs/discovery.schema.json` ([livepeer/node#49](https://github.com/livepeer/node/pull/49)).
-`/discovery` serves that schema's contract, and the tests validate it against the
-schema file in that module. The pin moves together with livepeer-builder-core's
+`go.mod` pins livepeer/node v1.0.13 (`7fafb26d98e8d767645896ca5b585e8b33e89ee7`).
+`/discovery` serves that release's contract, and the tests validate it against
+`docs/discovery.schema.json` in that module. Since v1.0.11 a response may be
+3 MiB ([livepeer/node#113](https://github.com/livepeer/node/issues/113)), an
+entry may name its orchestrator's Ethereum address (`orchestrator`, served with
+the entry), and a runner its OpenAPI document (`openapi_url`, checked by node's
+decoder). The pin moves together with livepeer-builder-core's
 `docs/references/upstream-baseline.md`, which watches node for schema changes;
 this repository has no watcher of its own.
 
@@ -123,7 +143,7 @@ is a stable reason this process wrote (`rpc_http_429`, `rpc_error_-32000`,
 `rpc_request_failed`, `malformed_result`, `contract_unresolved`), or null. It
 is not the provider's error text.
 
-Probing, TLS, the 1 MiB limit, eviction, and duplicate-runner merge are the
+Probing, TLS, the 3 MiB limit, eviction, and duplicate-runner merge are the
 node collector's: 5 at a time, a 3s timeout, no redirects, and the system's
 trust store. Private addresses are refused unless granted. The cache is memory
 only and is dropped on exit.

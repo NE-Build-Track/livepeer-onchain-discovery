@@ -214,3 +214,40 @@ func TestAnAggregateURIIsPublishedAsItsSourceWroteIt(t *testing.T) {
 		t.Fatalf("published addresses = %v, want both orchestrators the aggregate names\n%s", got, body)
 	}
 }
+
+// Since node v1.0.11 an entry may name its orchestrator's Ethereum address and a runner its OpenAPI
+// document. The address is served with the entry, and node's decoder drops a runner whose openapi_url
+// is not a valid destination.
+func TestAnEntrysOrchestratorAndARunnersOpenAPIURLFollowNode(t *testing.T) {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	const eth = "0x104a7CA059A35Fd4dEF5Ecb16600B2CaA1Fe1361"
+	source := orchestrator(t, nil, func(base string) string {
+		runner := func(app, openapi string) string {
+			return `{"url":"` + base + `/apps/` + app + `/app","app":"` + app + `","observed_at":"` + stamp +
+				`","openapi_url":"` + openapi + `"}`
+		}
+		return `[{"address":"` + base + `","orchestrator":"` + eth + `","runners":[` +
+			runner("documented", base+"/apps/documented/openapi.json") + `,` +
+			runner("misdocumented", "ftp://elsewhere.example/openapi.json") + `]}]`
+	})
+	_, front := probed(t, Config{Directory: fixedDirectory{urls: []string{source.URL}}, Grants: []string{"127.0.0.1"}})
+	code, body := fetch(t, front, "/discovery")
+	if code != http.StatusOK {
+		t.Fatalf("discovery = %d %s", code, body)
+	}
+	if err := validateDiscoveryJSON(t, discoverySchema(t), body); err != nil {
+		t.Fatalf("served inventory fails node's schema: %v\n%s", err, body)
+	}
+	var entries []struct {
+		Orchestrator string `json:"orchestrator"`
+		Runners      []struct {
+			App string `json:"app"`
+		} `json:"runners"`
+	}
+	if err := json.Unmarshal(body, &entries); err != nil || len(entries) != 2 {
+		t.Fatalf("want the nodes entry and one orchestrator, got %s", body)
+	}
+	if got := entries[1]; got.Orchestrator != eth || len(got.Runners) != 1 || got.Runners[0].App != "documented" {
+		t.Fatalf("orchestrator entry = %+v, want %s with only the documented runner\n%s", got, eth, body)
+	}
+}
