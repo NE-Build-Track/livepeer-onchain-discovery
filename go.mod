@@ -46,3 +46,5 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/livepeer/node => github.com/eliteprox/node v0.0.0-20261223193846-4ad984b0f83d

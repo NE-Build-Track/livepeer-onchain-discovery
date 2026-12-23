@@ -73,7 +73,10 @@ which is the port the current stacks health-check.
 
 ## livepeer/node pin
 
-`go.mod` pins livepeer/node v1.0.13 (`7fafb26d98e8d767645896ca5b585e8b33e89ee7`).
+`go.mod` pins livepeer/node v1.0.13 (`7fafb26d98e8d767645896ca5b585e8b33e89ee7`),
+with a `replace` to the pull request branch that makes the discovery response size
+limit configurable ([livepeer/node#156](https://github.com/livepeer/node/pull/156),
+`4ad984b0f83d9c9bc13ec2fa44b7010ab7620f03`); the replace drops when that PR merges.
 `/discovery` serves that release's contract, and the tests validate it against
 `docs/discovery.schema.json` in that module. Since v1.0.11 a response may be
 3 MiB ([livepeer/node#113](https://github.com/livepeer/node/issues/113)), an
